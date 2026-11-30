@@ -206,7 +206,7 @@ def opus_pkt_samples(pkt: bytes) -> int | None:
 class OggMuxer:
     """把裸 Opus 包连续装进 Ogg 页。granule 用首包实测采样数累计。"""
 
-    PKTS_PER_PAGE = 4  # 每页约 160ms，兼顾延迟与开销
+    PKTS_PER_PAGE = int(os.environ.get("OGG_PKTS_PER_PAGE", "10"))  # 每页约400ms
 
     def __init__(self):
         self.serial = int.from_bytes(os.urandom(4), "little") or 1
@@ -726,7 +726,7 @@ class Bridge:
             "Access-Control-Allow-Origin": "*",
         })
         await resp.prepare(request)
-        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        q: asyncio.Queue = asyncio.Queue(maxsize=64)
         loop = asyncio.get_running_loop()
 
         def _put(item):
@@ -739,24 +739,18 @@ class Bridge:
             q.put_nowait(item)
 
         stop = threading.Event()
+        mux = OggMuxer()  # 在生产者线程里逐包攒页，跨线程只投整页字节
         t = threading.Thread(
-            target=self._ogg_producer, args=(did, q, stop, loop, _put),
+            target=self._ogg_producer, args=(did, q, stop, loop, _put, mux),
             daemon=True,
         )
         t.start()
-        mux = OggMuxer()
         try:
-            await resp.write(mux.start())
             while True:
                 item = await asyncio.wait_for(q.get(), timeout=60)
                 if item is None:
                     break
-                out = mux.feed(*item)
-                if out:
-                    await resp.write(out)
-            fin = mux.flush()
-            if fin:
-                await resp.write(fin)
+                await resp.write(item)
         except (ConnectionResetError, asyncio.TimeoutError, asyncio.CancelledError):
             pass
         finally:
@@ -772,39 +766,40 @@ class Bridge:
         return resp
 
     def _ogg_producer(self, did: str, q: asyncio.Queue, stop: threading.Event,
-                      loop: asyncio.AbstractEventLoop, put):
+                      loop: asyncio.AbstractEventLoop, put, mux: OggMuxer):
+        """生产者线程：收包→攒页（含 Ogg 封装/CRC），每页才投递一次。
+
+        事件循环每秒只被唤醒 ~2-3 次（而非每包一次），写 syscall 同步减少。
+        """
         try:
             token = miloco_token()
-            ws = sync_ws_connect(
+            with sync_ws_connect(
                 miloco_ws_url("audio", did, token),
                 open_timeout=8, max_size=2**22, close_timeout=5,
-            )
+            ) as ws:
+                put(mux.start())  # OpusHead/OpusTags 头两页
+                while not stop.is_set():
+                    try:
+                        msg = ws.recv(timeout=1)
+                    except TimeoutError:
+                        continue
+                    except (ConnectionClosed, OSError):
+                        break
+                    if not isinstance(msg, bytes) or not msg:
+                        continue
+                    samples = opus_pkt_samples(msg)
+                    if samples is None:
+                        log(f"[{did}] 音频非 Opus 或包异常，ogg 直通退出")
+                        break
+                    page = mux.feed(msg, samples)
+                    if page:
+                        put(page)
+                fin = mux.flush()
+                if fin:
+                    put(fin)
         except Exception as e:
-            log(f"[{did}] ogg 源音频 WS 连接失败: {type(e).__name__}: {e}")
-            loop.call_soon_threadsafe(put, None)
-            return
-        try:
-            while not stop.is_set():
-                try:
-                    msg = ws.recv(timeout=1)
-                except TimeoutError:
-                    continue
-                except (ConnectionClosed, OSError):
-                    break
-                if not isinstance(msg, bytes) or not msg:
-                    continue
-                samples = opus_pkt_samples(msg)
-                if samples is None:
-                    log(f"[{did}] 音频非 Opus 或包异常，ogg 直通退出")
-                    break
-                # 跨线程投递必须走 call_soon_threadsafe，否则不会唤醒
-                # 事件循环，消费者会攒出数秒的突发
-                loop.call_soon_threadsafe(put, (msg, samples))
+            log(f"[{did}] ogg 生产者退出: {type(e).__name__}: {e}")
         finally:
-            try:
-                ws.close()
-            except Exception:
-                pass
             loop.call_soon_threadsafe(put, None)
 
 
