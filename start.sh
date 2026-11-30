@@ -3,6 +3,6 @@
 trap 'kill 0' TERM INT
 /app/miloco-hls-bridge &
 P1=$!
-python /app/miloco-console.py &
+/app/miloco-console &
 P2=$!
 wait $P1 $P2

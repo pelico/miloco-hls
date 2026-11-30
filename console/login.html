@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>摄像头控制台 · 登录</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#10141c;color:#e8ecf3;font:15px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif}
+.card{background:#1a2030;border:1px solid #2a3348;border-radius:12px;padding:28px 26px;width:300px}
+h1{font-size:17px;margin:0 0 18px}
+input{width:100%;box-sizing:border-box;background:#10141c;border:1px solid #2a3348;
+border-radius:8px;color:#e8ecf3;padding:10px 12px;font-size:15px;outline:none}
+input:focus{border-color:#4a7dff}
+button{width:100%;margin-top:12px;background:#4a7dff;border:none;border-radius:8px;
+color:#fff;padding:10px;font-size:15px;cursor:pointer}
+button:hover{background:#3a6bef}
+.err{color:#ff6b6b;font-size:13px;margin-top:10px;{{SHOW}}}
+</style></head><body><form class="card" method="post" action="/login">
+<h1>摄像头控制台</h1>
+<input type="password" name="password" placeholder="访问密码" autofocus>
+<button type="submit">进入</button>
+<div class="err">密码错误，请重试</div>
+</form></body></html>

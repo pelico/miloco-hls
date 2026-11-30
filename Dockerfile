@@ -1,5 +1,5 @@
 # miloco 摄像头整套容器：HLS/Ogg 桥接(18180) + Web 控制台(18190)
-# 桥接为 Go 版（多阶段构建，不再依赖 PyAV）；控制台仍为 Python。
+# 全 Go 实现（桥接 + 控制台），alpine 底座 + 静态 ffmpeg，无 Python/pip 依赖。
 # 构建: docker build -t miloco-hls .
 # 运行:
 #   docker run -d --name miloco-hls --restart unless-stopped \
@@ -17,18 +17,20 @@ FROM golang:1.22-alpine AS build
 # 国内网络走 goproxy.cn，避免 proxy.golang.org 不可达
 ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src
-COPY bridge/go.mod bridge/main.go ./
-RUN go mod tidy && \
-    CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/miloco-hls-bridge .
+COPY bridge/ bridge/
+COPY console/ console/
+RUN cd bridge && go mod tidy && \
+    CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/miloco-hls-bridge . && \
+    cd ../console && CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/miloco-console .
 
-FROM python:3.12-slim
+FROM alpine:3.20
 
 COPY --from=ff /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=build /out/miloco-hls-bridge /app/miloco-hls-bridge
-RUN pip install --no-cache-dir aiohttp
+COPY --from=build /out/miloco-console /app/miloco-console
 
 WORKDIR /app
-COPY miloco-console.py start.sh ./
+COPY start.sh ./
 RUN chmod +x start.sh
 
 ENV MILOCO_BASE=http://host.docker.internal:1810 \
