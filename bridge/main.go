@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -528,6 +527,8 @@ type cameraPipeline struct {
 	stopCh        chan struct{} // 整条流水线停止
 	genStop       chan struct{} // 当前代际退出
 	ff            *ffmpegProc
+	videoWS       *websocket.Conn // 当前代际 WS（teardown 时关闭以打断阻塞读）
+	audioWS       *websocket.Conn
 	pipeReady     chan struct{} // 关闭即代表 ffmpeg 管道可写
 	audioCh       chan audioInfo
 	audioGot      *audioInfo
@@ -698,6 +699,19 @@ func (p *cameraPipeline) teardown() {
 			close(gen)
 		}
 	}
+	// 关闭 WS 连接打断阻塞中的读（gorilla 允许并发 Close）
+	if gen != nil {
+		p.mu.Lock()
+		vws, aws := p.videoWS, p.audioWS
+		p.videoWS, p.audioWS = nil, nil
+		p.mu.Unlock()
+		if vws != nil {
+			_ = vws.Close()
+		}
+		if aws != nil {
+			_ = aws.Close()
+		}
+	}
 	if ff != nil {
 		ff.stop(p.did)
 	}
@@ -813,19 +827,15 @@ func (p *cameraPipeline) videoLoop(genStop chan struct{}, token string, done cha
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 22)
+	p.mu.Lock()
+	p.videoWS = ws // teardown 时关闭以打断阻塞读
+	p.mu.Unlock()
 
+	// gorilla 规矩：读一旦出错（含对端关闭）连接即坏，必须退出读循环；
+	// 阻塞读靠 teardown 关闭连接打断，不做超时轮询
 	for {
-		select {
-		case <-genStop:
-			return
-		default:
-		}
-		ws.SetReadDeadline(time.Now().Add(time.Second))
 		_, msg, err := ws.ReadMessage()
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
 			return
 		}
 		if len(msg) <= 16 {
@@ -867,23 +877,19 @@ func (p *cameraPipeline) audioLoop(genStop chan struct{}, token string, done cha
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 22)
+	p.mu.Lock()
+	p.audioWS = ws // teardown 时关闭以打断阻塞读
+	p.mu.Unlock()
 
 	var kind string
 	var mux *OggMuxer
 	headerWritten := false
 	warned := false
+
+	// 同 videoLoop：读错即退出，阻塞读由 teardown 关闭连接打断
 	for {
-		select {
-		case <-genStop:
-			return
-		default:
-		}
-		ws.SetReadDeadline(time.Now().Add(time.Second))
 		msgType, msg, err := ws.ReadMessage()
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
 			return
 		}
 		if msgType == websocket.TextMessage {
@@ -1260,20 +1266,16 @@ func (b *bridge) oggProducer(ctx context.Context, did string, mux *OggMuxer, put
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 22)
+	// 客户端断开（ctx 取消）时关闭连接，打断阻塞读
+	go func() {
+		<-ctx.Done()
+		_ = ws.Close()
+	}()
 
 	put(mux.start()) // OpusHead/OpusTags 头两页
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		ws.SetReadDeadline(time.Now().Add(time.Second))
 		msgType, msg, err := ws.ReadMessage()
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
 			return
 		}
 		if msgType != websocket.BinaryMessage || len(msg) == 0 {
