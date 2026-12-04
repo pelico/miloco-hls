@@ -4,7 +4,7 @@
 # 运行:
 #   docker run -d --name miloco-hls --restart unless-stopped \
 #     -p 18180:18180 -p 18190:18190 \
-#     -v ~/.openclaw/miloco/config.json:/config/config.json:ro \
+#     -v ~/.openclaw/miloco:/config:ro \
 #     -v ~/.local/share/miloco-hls:/data \
 #     -e MILOCO_CONFIG=/config/config.json \
 #     -e BRIDGE_CACHE=/data/cache \
@@ -12,6 +12,8 @@
 #     -e CONSOLE_PASS_FILE=/data/console.pass \
 #     miloco-hls
 # 说明: miloco 本体仍跑在宿主机(:1810)，容器经 host.docker.internal 访问
+# 注意: 必须挂载整个 /config 目录而非单个 config.json——miloco 更新 token 时
+# 会替换文件，单文件 bind-mount 会一直指向旧 inode（且内容截断），token 永远读不到
 FROM mwader/static-ffmpeg:7.1 AS ff
 FROM golang:1.22-alpine AS build
 # 国内网络走 goproxy.cn，避免 proxy.golang.org 不可达
